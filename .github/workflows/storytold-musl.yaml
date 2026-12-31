@@ -1,0 +1,151 @@
+name: Build changed storytold packages (musl)
+
+on:
+  push:
+    branches:
+      - storytold
+    paths:
+      - 'srcpkgs/**'
+  workflow_dispatch:
+    inputs:
+      packages:
+        description: 'Space-separated package names to build (e.g. "cadcraft wordcraft")'
+        required: true
+        type: string
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    name: Build changed packages
+    runs-on: ubuntu-latest
+    container:
+      image: ghcr.io/void-linux/void-musl-full
+      options: --privileged
+      volumes:
+        - /dev:/dev
+
+    steps:
+      - name: Prepare container
+        run: |
+          mkdir -p /etc/xbps.d && cp /usr/share/xbps.d/*-repository-*.conf /etc/xbps.d/
+          sed -i 's|repo-default|repo-ci|g' /etc/xbps.d/*-repository-*.conf
+          xbps-install -Syu xbps && xbps-install -yu && xbps-install -y sudo bash curl git git-lfs
+          useradd -G xbuilder -M builder
+
+      - name: Checkout
+        uses: classabbyamp/treeless-checkout-action@v1
+
+      - name: Detect changed package templates
+        id: detect
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          BEFORE: ${{ github.event.before }}
+          SHA: ${{ github.sha }}
+          FORCED: ${{ github.event.forced }}
+          INPUT_PACKAGES: ${{ inputs.packages }}
+        run: |
+          set -euo pipefail
+          pkgs=""
+
+          if [ "$EVENT_NAME" = "workflow_dispatch" ]; then
+            pkgs="$(echo "$INPUT_PACKAGES" | tr -s '[:space:]' ' ' | sed 's/^ //; s/ $//')"
+          elif [ "$FORCED" = "true" ]; then
+            echo "::notice::Force-push/rebase detected; skipping build so upstream commits are not rebuilt. Use workflow_dispatch to build specific packages."
+          elif [ "$BEFORE" = "0000000000000000000000000000000000000000" ]; then
+            echo "::notice::New branch push detected; skipping diff-based build. Use workflow_dispatch to build specific packages."
+          elif ! git merge-base --is-ancestor "$BEFORE" "$SHA" 2>/dev/null; then
+            echo "::notice::Previous commit $BEFORE is not an ancestor of $SHA; skipping build. Use workflow_dispatch to build specific packages."
+          else
+            raw_pkgs="$(git diff-tree -r --no-renames --name-only \
+              "$BEFORE" "$SHA" -- 'srcpkgs/' |
+              cut -d/ -f2 | sort -u)"
+            for pkg in $raw_pkgs; do
+              if [ -f "srcpkgs/$pkg/template" ]; then
+                pkgs="${pkgs:+$pkgs }$pkg"
+              fi
+            done
+          fi
+
+          if [ -z "$pkgs" ]; then
+            echo "::notice::No package templates to build."
+            echo "has_packages=false" >> "$GITHUB_OUTPUT"
+            echo "packages=" >> "$GITHUB_OUTPUT"
+          else
+            echo "Packages to build: $pkgs"
+            echo "has_packages=true" >> "$GITHUB_OUTPUT"
+            echo "packages=$pkgs" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Prepare masterdir
+        if: steps.detect.outputs.has_packages == 'true'
+        run: |
+          chown -R builder:builder .
+          sudo -Eu builder common/travis/set_mirror.sh
+          sudo -Eu builder common/travis/prepare.sh
+
+      - name: Build changed packages
+        if: steps.detect.outputs.has_packages == 'true'
+        env:
+          PACKAGES: ${{ steps.detect.outputs.packages }}
+        run: |
+          set -euo pipefail
+          # Validate templates exist before sorting/building.
+          valid=""
+          for pkg in $PACKAGES; do
+            if [ ! -f "srcpkgs/$pkg/template" ]; then
+              echo "::error::Template not found: srcpkgs/$pkg/template"
+              exit 1
+            fi
+            valid="$valid $pkg"
+          done
+
+          sorted="$(sudo -Eu builder ./xbps-src sort-dependencies $valid)"
+          echo "Build order: $sorted"
+          for pkg in $sorted; do
+            echo "::group::Build $pkg"
+            sudo -Eu builder ./xbps-src -j"$(nproc)" pkg "$pkg"
+            echo "::endgroup::"
+          done
+
+      - name: Verify built XBPS packages
+        if: steps.detect.outputs.has_packages == 'true'
+        run: |
+          set -euo pipefail
+          files="$(find hostdir/binpkgs -type f -name '*.xbps' | sort)"
+          if [ -z "$files" ]; then
+            echo "::error::No .xbps packages produced in hostdir/binpkgs/"
+            exit 1
+          fi
+          echo "Built packages:"
+          echo "$files"
+
+      - name: Upload built packages to void-packages-binaries
+        if: steps.detect.outputs.has_packages == 'true'
+        env:
+          PERSONAL_PAT: ${{ secrets.PERSONAL_PAT }}
+          PACKAGES: ${{ steps.detect.outputs.packages }}
+        run: |
+          set -euo pipefail
+          git clone "https://x-access-token:${PERSONAL_PAT}@github.com/kpnc0/void-packages-binaries.git" binary-repo
+
+          cd binary-repo
+          git lfs install
+          git lfs track "*.xbps"
+
+          mkdir -p packages
+          find ../hostdir/binpkgs -type f -name '*.xbps' -exec cp {} packages/ \;
+
+          git config user.email "bot@voidlinux.org"
+          git config user.name "Void Bot"
+
+          git add .gitattributes packages/*.xbps
+          if git diff --cached --quiet; then
+            echo "::notice::No binary changes to commit."
+            exit 0
+          fi
+
+          git commit -m "Build ${PACKAGES} from ${GITHUB_SHA}"
+          git push origin master
