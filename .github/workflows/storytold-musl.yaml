@@ -40,6 +40,7 @@ jobs:
 
       - name: Detect changed package templates
         id: detect
+        shell: bash
         env:
           EVENT_NAME: ${{ github.event_name }}
           BEFORE: ${{ github.event.before }}
@@ -88,6 +89,7 @@ jobs:
 
       - name: Build changed packages
         if: steps.detect.outputs.has_packages == 'true'
+        shell: bash
         env:
           PACKAGES: ${{ steps.detect.outputs.packages }}
         run: |
@@ -112,6 +114,7 @@ jobs:
 
       - name: Verify built XBPS packages
         if: steps.detect.outputs.has_packages == 'true'
+        shell: bash
         run: |
           set -euo pipefail
           files="$(find hostdir/binpkgs -type f -name '*.xbps' | sort)"
@@ -124,6 +127,7 @@ jobs:
 
       - name: Upload built packages to void-packages-binaries
         if: steps.detect.outputs.has_packages == 'true'
+        shell: bash
         env:
           PERSONAL_PAT: ${{ secrets.PERSONAL_PAT }}
           PACKAGES: ${{ steps.detect.outputs.packages }}
