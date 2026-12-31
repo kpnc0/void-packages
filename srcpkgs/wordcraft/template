@@ -1,6 +1,6 @@
 # Template file for 'wordcraft'
 pkgname=wordcraft
-version=0.18.1
+version=0.22.0
 revision=1
 build_style=cargo
 make_build_args="--bins"
@@ -11,7 +11,7 @@ maintainer="kpnc0 <xpz4yx@gmail.com>"
 license="MIT, Apache-2.0"
 homepage="https://getartcraft.com/apps/wordcraft"
 distfiles="https://github.com/storytold/wordcraft/archive/refs/tags/v${version}.tar.gz"
-checksum=55e6e6ca0e988a7ba320bef506e3910d2e2e5c1d1599a79571e144947438ab92
+checksum=6563f30aaec6217a75fa24cd7bfc0acd34342e018314669985aa91a6d03b8d98
 
 export CARGO_PROFILE_RELEASE_LTO=fat
 export CARGO_PROFILE_RELEASE_CODEGEN_UNITS=1
